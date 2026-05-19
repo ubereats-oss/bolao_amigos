@@ -26,6 +26,14 @@ class GroupRepository {
     throw Exception('Não foi possível gerar um código de convite único.');
   }
 
+  // ── Verificar autorização do usuário ────────────────────────────────────
+  Future<bool> isUserAuthorized(String userId) async {
+    final doc = await _db.collection('users').doc(userId).get();
+    if (!doc.exists) return false;
+    final data = doc.data()!;
+    return data['is_authorized'] == true || data['is_admin'] == true;
+  }
+
   // ── Criar grupo ──────────────────────────────────────────────────────────
   Future<BolaoGroup> createGroup({
     required String name,

@@ -3,6 +3,47 @@ import 'package:firebase_auth/firebase_auth.dart';
 //import '../../data/models/bolao_group.dart';
 import '../../data/repositories/group_repository.dart';
 
+class _AvisoAutorizacao extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.orange.shade50,
+        border: Border.all(color: Colors.orange.shade300),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.lock_outline, color: Colors.orange.shade700, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                'Acesso restrito',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold, color: Colors.orange.shade700),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Para entrar em um bolão, faça contato via e-mail com:',
+            style: TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 4),
+          const SelectableText(
+            'sallesconsultant@gmail.com',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class JoinGroupSheet extends StatefulWidget {
   const JoinGroupSheet({super.key});
 
@@ -15,6 +56,23 @@ class _JoinGroupSheetState extends State<JoinGroupSheet> {
   final _repo = GroupRepository();
   bool _loading = false;
   String? _erro;
+  bool? _autorizado;
+
+  @override
+  void initState() {
+    super.initState();
+    _verificarAutorizacao();
+  }
+
+  Future<void> _verificarAutorizacao() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      setState(() => _autorizado = false);
+      return;
+    }
+    final ok = await _repo.isUserAuthorized(uid);
+    if (mounted) setState(() => _autorizado = ok);
+  }
 
   @override
   void dispose() {
@@ -96,48 +154,58 @@ class _JoinGroupSheetState extends State<JoinGroupSheet> {
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 6),
-          const Text(
-            'Cole o código de convite que você recebeu.',
-            style: TextStyle(color: Colors.grey),
-          ),
-          const SizedBox(height: 24),
-          TextField(
-            controller: _codeCtrl,
-            textCapitalization: TextCapitalization.characters,
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 4,
+          if (_autorizado == null) ...[
+            const SizedBox(height: 24),
+            const Center(child: CircularProgressIndicator()),
+            const SizedBox(height: 24),
+          ] else if (_autorizado == false) ...[
+            const SizedBox(height: 20),
+            _AvisoAutorizacao(),
+            const SizedBox(height: 8),
+          ] else ...[
+            const Text(
+              'Cole o código de convite que você recebeu.',
+              style: TextStyle(color: Colors.grey),
             ),
-            decoration: const InputDecoration(
-              labelText: 'Código (ex: A3B7C9)',
-              prefixIcon: Icon(Icons.tag),
-              border: OutlineInputBorder(),
+            const SizedBox(height: 24),
+            TextField(
+              controller: _codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 4,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Código (ex: A3B7C9)',
+                prefixIcon: Icon(Icons.tag),
+                border: OutlineInputBorder(),
+              ),
             ),
-          ),
-          if (_erro != null) ...[
-            const SizedBox(height: 12),
-            Text(_erro!,
-                style: const TextStyle(color: Colors.red, fontSize: 13)),
+            if (_erro != null) ...[
+              const SizedBox(height: 12),
+              Text(_erro!,
+                  style: const TextStyle(color: Colors.red, fontSize: 13)),
+            ],
+            const SizedBox(height: 24),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1A6B3C),
+                minimumSize: const Size.fromHeight(48),
+              ),
+              onPressed: _loading ? null : _entrar,
+              child: _loading
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Entrar no bolão'),
+            ),
           ],
-          const SizedBox(height: 24),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF1A6B3C),
-              minimumSize: const Size.fromHeight(48),
-            ),
-            onPressed: _loading ? null : _entrar,
-            child: _loading
-                ? const SizedBox(
-                    height: 20,
-                    width: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Text('Entrar no bolão'),
-          ),
         ],
       ),
     );
