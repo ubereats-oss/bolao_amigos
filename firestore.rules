@@ -70,6 +70,12 @@ service cloud.firestore {
           || request.resource.data.group_ids is list);
     }
 
+    function validAdminUserUpdate() {
+      return isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_authorized'])
+        && request.resource.data.is_authorized is bool;
+    }
+
     function validGroupCreate() {
       return isAuth()
         && request.resource.data.keys().hasOnly([
@@ -162,7 +168,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isAuth();
       allow create: if validUserCreate(userId);
-      allow update: if validUserUpdate(userId);
+      allow update: if validUserUpdate(userId) || validAdminUserUpdate();
       allow delete: if isAuth() && request.auth.uid == userId;
     }
 

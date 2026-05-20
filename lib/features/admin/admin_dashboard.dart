@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/routes/app_routes.dart';
+import 'admin_users_screen.dart';
 
 class AdminDashboard extends StatelessWidget {
   const AdminDashboard({super.key});
@@ -15,6 +16,16 @@ class AdminDashboard extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _AdminMenuItem(
+            icon: Icons.verified_user_outlined,
+            label: 'Usuários',
+            descricao: 'Autorize ou revogue acesso de usuários',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AdminUsersScreen()),
+            ),
+          ),
+          const SizedBox(height: 12),
           _AdminMenuItem(
             icon: Icons.sports_soccer,
             label: 'Gerenciar Jogos',

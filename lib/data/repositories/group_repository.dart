@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../models/app_user.dart';
 import '../models/bolao_group.dart';
 import '../models/prediction.dart';
 import '../models/extra_prediction.dart';
@@ -32,6 +33,23 @@ class GroupRepository {
     if (!doc.exists) return false;
     final data = doc.data()!;
     return data['is_authorized'] == true || data['is_admin'] == true;
+  }
+
+  // ── Listar todos os usuários (admin) ─────────────────────────────────────
+  Future<List<AppUser>> fetchAllUsers() async {
+    final snap = await _db.collection('users').get();
+    final users = snap.docs
+        .map((d) => AppUser.fromFirestore(d.id, d.data()))
+        .toList();
+    users.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return users;
+  }
+
+  // ── Autorizar / revogar usuário (admin) ──────────────────────────────────
+  Future<void> setUserAuthorized(String userId, {required bool authorized}) async {
+    await _db.collection('users').doc(userId).update({
+      'is_authorized': authorized,
+    });
   }
 
   // ── Criar grupo ──────────────────────────────────────────────────────────
