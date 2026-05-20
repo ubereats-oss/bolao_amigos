@@ -70,5 +70,9 @@
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Necessário para selecionar a planilha de resultados.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A câmera não é utilizada por este app.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>A localização não é utilizada por este app.</string>
 </dict>
 </plist>
