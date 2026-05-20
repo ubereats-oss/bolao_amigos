@@ -90,7 +90,7 @@ class GroupRepository {
       final groupSnap = await txn.get(groupRef);
       if (!groupSnap.exists) return;
 
-      final data = groupSnap.data()!;
+      final data = groupSnap.data()! as Map<String, dynamic>;
 
       if (data['accepting_members'] != true) {
         closed = true;
