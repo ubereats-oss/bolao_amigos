@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../core/widgets/sobre_dialog.dart';
 import '../../data/models/bolao_group.dart';
 import '../../data/models/app_user.dart';
+import '../../data/repositories/group_repository.dart';
 import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
 import '../../services/scoring_service.dart';
@@ -26,6 +27,7 @@ class _GroupHomeScreenState extends State<GroupHomeScreen> {
   final _authService = AuthService();
   final _firestoreService = FirestoreService();
   final _scoringService = ScoringService();
+  final _groupRepo = GroupRepository();
 
   AppUser? _appUser;
   int _points = 0;
@@ -40,6 +42,7 @@ class _GroupHomeScreenState extends State<GroupHomeScreen> {
   Future<void> _carregar() async {
     final user = _authService.currentUser;
     if (user == null) return;
+    _groupRepo.updateLastAccessed(widget.group.id);
 
     final appUser = await _authService.fetchAppUser(user.uid);
     final cup = await _firestoreService.fetchActiveCup();

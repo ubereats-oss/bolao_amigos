@@ -5,7 +5,7 @@ import '../../data/repositories/group_repository.dart';
 import '../../services/auth_service.dart';
 import '../../core/widgets/sobre_dialog.dart';
 import '../auth/login_screen.dart';
-import '../admin/admin_dashboard.dart';
+import '../admin/admin_groups_screen.dart';
 import 'widgets/group_card_bolao.dart';
 import 'create_group_screen.dart';
 import 'join_group_sheet.dart';
@@ -234,7 +234,7 @@ class _GroupsScreenState extends State<GroupsScreen> {
               tooltip: 'Admin',
               onPressed: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const AdminDashboard()),
+                MaterialPageRoute(builder: (_) => const AdminGroupsScreen()),
               ),
             ),
           IconButton(

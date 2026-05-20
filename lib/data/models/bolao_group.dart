@@ -10,6 +10,7 @@ class BolaoGroup {
   final bool acceptingMembers;
   final int? maxMembers;
   final int memberCount;
+  final DateTime? lastAccessedAt;
 
   const BolaoGroup({
     required this.id,
@@ -21,6 +22,7 @@ class BolaoGroup {
     this.acceptingMembers = false,
     this.maxMembers,
     this.memberCount = 0,
+    this.lastAccessedAt,
   });
 
   factory BolaoGroup.fromFirestore(String id, Map<String, dynamic> data) {
@@ -34,6 +36,7 @@ class BolaoGroup {
       acceptingMembers: data['accepting_members'] ?? false,
       maxMembers: data['max_members'] as int?,
       memberCount: (data['member_count'] as int?) ?? 0,
+      lastAccessedAt: (data['last_accessed_at'] as Timestamp?)?.toDate(),
     );
   }
 

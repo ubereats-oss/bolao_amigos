@@ -45,6 +45,8 @@ app.*.map.json
 /android/app/release
 
 seed/serviceAccountKeyBolao.json
+service-account.json
+node_modules/
 # Planilhas
 *.xlsx
 *.xlsm

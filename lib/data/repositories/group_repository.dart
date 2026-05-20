@@ -299,6 +299,13 @@ class GroupRepository {
     });
   }
 
+  // ── Registrar último acesso ao grupo ────────────────────────────────────
+  Future<void> updateLastAccessed(String groupId) async {
+    await _groups.doc(groupId).update({
+      'last_accessed_at': FieldValue.serverTimestamp(),
+    });
+  }
+
   // ── Verificar se usuário é membro ────────────────────────────────────────
   Future<BolaoMember?> fetchMember(String groupId, String userId) async {
     final doc =

@@ -101,6 +101,13 @@ service cloud.firestore {
             || request.resource.data.accepting_members == false);
     }
 
+    function validLastAccessedUpdate(groupId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return isMember(groupId)
+        && affected.hasOnly(['last_accessed_at'])
+        && request.resource.data.last_accessed_at == request.time;
+    }
+
     function validAdminMemberCreate(groupId, userId) {
       return isAuth()
         && request.auth.uid == userId
@@ -214,8 +221,9 @@ service cloud.firestore {
         || (isGroupAdmin(groupId)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
             && request.resource.data.name is string)
-        || validJoinGroupUpdate();
-      allow delete: if isGroupAdmin(groupId);
+        || validJoinGroupUpdate()
+        || validLastAccessedUpdate(groupId);
+      allow delete: if isGroupAdmin(groupId) || isAdmin();
 
       match /members/{userId} {
         allow read: if isMember(groupId) || (isAuth() && request.auth.uid == userId);

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../../core/routes/app_routes.dart';
-import 'admin_groups_screen.dart';
 
 class AdminDashboard extends StatelessWidget {
   const AdminDashboard({super.key});
@@ -16,16 +15,6 @@ class AdminDashboard extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _AdminMenuItem(
-            icon: Icons.groups_outlined,
-            label: 'Grupos',
-            descricao: 'Abra ou feche grupos e defina o limite de vagas',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const AdminGroupsScreen()),
-            ),
-          ),
-          const SizedBox(height: 12),
           _AdminMenuItem(
             icon: Icons.sports_soccer,
             label: 'Gerenciar Jogos',
