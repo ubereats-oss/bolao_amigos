@@ -2,10 +2,11 @@ import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import '../models/app_user.dart';
 import '../models/bolao_group.dart';
 import '../models/prediction.dart';
 import '../models/extra_prediction.dart';
+
+class GroupClosedException implements Exception {}
 
 class GroupRepository {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -27,31 +28,6 @@ class GroupRepository {
     throw Exception('Não foi possível gerar um código de convite único.');
   }
 
-  // ── Verificar autorização do usuário ────────────────────────────────────
-  Future<bool> isUserAuthorized(String userId) async {
-    final doc = await _db.collection('users').doc(userId).get();
-    if (!doc.exists) return false;
-    final data = doc.data()!;
-    return data['is_authorized'] == true || data['is_admin'] == true;
-  }
-
-  // ── Listar todos os usuários (admin) ─────────────────────────────────────
-  Future<List<AppUser>> fetchAllUsers() async {
-    final snap = await _db.collection('users').get();
-    final users = snap.docs
-        .map((d) => AppUser.fromFirestore(d.id, d.data()))
-        .toList();
-    users.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return users;
-  }
-
-  // ── Autorizar / revogar usuário (admin) ──────────────────────────────────
-  Future<void> setUserAuthorized(String userId, {required bool authorized}) async {
-    await _db.collection('users').doc(userId).update({
-      'is_authorized': authorized,
-    });
-  }
-
   // ── Criar grupo ──────────────────────────────────────────────────────────
   Future<BolaoGroup> createGroup({
     required String name,
@@ -67,6 +43,8 @@ class GroupRepository {
       'invite_code': inviteCode,
       'cup_id': cupId,
       'created_at': now,
+      'accepting_members': false,
+      'member_count': 1,
     });
 
     await ref.collection('members').doc(adminUid).set({
@@ -92,36 +70,113 @@ class GroupRepository {
   // ── Entrar por código de convite ─────────────────────────────────────────
   Future<BolaoGroup?> joinByCode(String code, String userId) async {
     final normalized = code.trim().toUpperCase();
-    final inviteDoc = await _db.collection('invite_codes').doc(normalized).get();
+
+    final inviteDoc =
+        await _db.collection('invite_codes').doc(normalized).get();
     if (!inviteDoc.exists) return null;
 
     final inviteData = inviteDoc.data() ?? {};
     final groupId = inviteData['group_id'] as String?;
     if (groupId == null || groupId.isEmpty) return null;
+
     final groupRef = _groups.doc(groupId);
+    bool closed = false;
+    BolaoGroup? result;
 
-    final memberDoc = await groupRef.collection('members').doc(userId).get();
-    if (memberDoc.exists) {
-      final doc = await groupRef.get();
-      if (!doc.exists) return null;
-      return BolaoGroup.fromFirestore(
-          doc.id, doc.data() as Map<String, dynamic>);
-    }
+    await _db.runTransaction<void>((txn) async {
+      closed = false;
+      result = null;
 
-    await groupRef.collection('members').doc(userId).set({
-      'role': 'member',
-      'points': 0,
-      'invite_code': normalized,
-      'joined_at': FieldValue.serverTimestamp(),
+      final groupSnap = await txn.get(groupRef);
+      if (!groupSnap.exists) return;
+
+      final data = groupSnap.data()!;
+
+      if (data['accepting_members'] != true) {
+        closed = true;
+        return;
+      }
+
+      final maxMembers = data['max_members'] as int?;
+      final memberCount = (data['member_count'] as int?) ?? 0;
+
+      if (maxMembers != null && memberCount >= maxMembers) {
+        txn.update(groupRef, {'accepting_members': false});
+        closed = true;
+        return;
+      }
+
+      final memberRef = groupRef.collection('members').doc(userId);
+      final memberSnap = await txn.get(memberRef);
+
+      if (!memberSnap.exists) {
+        txn.set(memberRef, {
+          'role': 'member',
+          'points': 0,
+          'invite_code': normalized,
+          'joined_at': FieldValue.serverTimestamp(),
+        });
+
+        final newCount = memberCount + 1;
+        final groupUpdates = <String, dynamic>{'member_count': newCount};
+        if (maxMembers != null && newCount >= maxMembers) {
+          groupUpdates['accepting_members'] = false;
+        }
+        txn.update(groupRef, groupUpdates);
+      }
+
+      result = BolaoGroup.fromFirestore(groupSnap.id, data);
     });
+
+    if (closed) throw GroupClosedException();
+    if (result == null) return null;
 
     await _db.collection('users').doc(userId).set({
       'group_ids': FieldValue.arrayUnion([groupId]),
     }, SetOptions(merge: true));
 
-    final doc = await groupRef.get();
-    if (!doc.exists) return null;
-    return BolaoGroup.fromFirestore(doc.id, doc.data() as Map<String, dynamic>);
+    return result;
+  }
+
+  // ── Listar todos os grupos (admin) ───────────────────────────────────────
+  Future<List<BolaoGroup>> fetchAllGroups() async {
+    final snap = await _groups.get();
+    final groups = snap.docs
+        .map((d) => BolaoGroup.fromFirestore(d.id, d.data() as Map<String, dynamic>))
+        .toList();
+    groups.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return groups;
+  }
+
+  // ── Abrir / fechar grupo para novos membros (admin) ──────────────────────
+  Future<void> setGroupAccepting(
+    String groupId, {
+    required bool accepting,
+    int? maxMembers,
+  }) async {
+    if (accepting) {
+      // Conta membros atuais para inicializar member_count corretamente
+      final countSnap =
+          await _groups.doc(groupId).collection('members').count().get();
+      final currentCount = countSnap.count ?? 0;
+      await _groups.doc(groupId).update({
+        'accepting_members': true,
+        'max_members': maxMembers,
+        'member_count': currentCount,
+      });
+    } else {
+      await _groups.doc(groupId).update({'accepting_members': false});
+    }
+  }
+
+  // ── Atualizar limite de vagas (admin) ────────────────────────────────────
+  Future<void> updateGroupMaxMembers(String groupId, int maxMembers) async {
+    final doc = await _groups.doc(groupId).get();
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    final memberCount = (data['member_count'] as int?) ?? 0;
+    final updates = <String, dynamic>{'max_members': maxMembers};
+    if (memberCount >= maxMembers) updates['accepting_members'] = false;
+    await _groups.doc(groupId).update(updates);
   }
 
   // ── Buscar grupos do usuário ─────────────────────────────────────────────

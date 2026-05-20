@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-//import '../../data/models/bolao_group.dart';
 import '../../data/repositories/group_repository.dart';
 
 class _AvisoAutorizacao extends StatelessWidget {
@@ -56,23 +55,7 @@ class _JoinGroupSheetState extends State<JoinGroupSheet> {
   final _repo = GroupRepository();
   bool _loading = false;
   String? _erro;
-  bool? _autorizado;
-
-  @override
-  void initState() {
-    super.initState();
-    _verificarAutorizacao();
-  }
-
-  Future<void> _verificarAutorizacao() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) {
-      setState(() => _autorizado = false);
-      return;
-    }
-    final ok = await _repo.isUserAuthorized(uid);
-    if (mounted) setState(() => _autorizado = ok);
-  }
+  bool _fechado = false;
 
   @override
   void dispose() {
@@ -90,6 +73,7 @@ class _JoinGroupSheetState extends State<JoinGroupSheet> {
     setState(() {
       _loading = true;
       _erro = null;
+      _fechado = false;
     });
 
     try {
@@ -115,6 +99,13 @@ class _JoinGroupSheetState extends State<JoinGroupSheet> {
       }
 
       Navigator.pop(context, group);
+    } on GroupClosedException {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _fechado = true;
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -154,11 +145,7 @@ class _JoinGroupSheetState extends State<JoinGroupSheet> {
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 6),
-          if (_autorizado == null) ...[
-            const SizedBox(height: 24),
-            const Center(child: CircularProgressIndicator()),
-            const SizedBox(height: 24),
-          ] else if (_autorizado == false) ...[
+          if (_fechado) ...[
             const SizedBox(height: 20),
             _AvisoAutorizacao(),
             const SizedBox(height: 8),
