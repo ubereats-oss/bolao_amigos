@@ -3,9 +3,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../../data/models/bolao_group.dart';
 import '../../data/repositories/group_repository.dart';
 import '../../services/auth_service.dart';
-//import '../../core/routes/app_routes.dart';
 import '../../core/widgets/sobre_dialog.dart';
 import '../auth/login_screen.dart';
+import '../admin/admin_dashboard.dart';
 import 'widgets/group_card_bolao.dart';
 import 'create_group_screen.dart';
 import 'join_group_sheet.dart';
@@ -25,6 +25,7 @@ class _GroupsScreenState extends State<GroupsScreen> {
   List<BolaoGroup> _groups = [];
   bool _loading = true;
   String? _erro;
+  bool _isAppAdmin = false;
 
   @override
   void initState() {
@@ -40,8 +41,16 @@ class _GroupsScreenState extends State<GroupsScreen> {
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid == null) return;
-      final groups = await _repo.fetchUserGroups(uid);
-      if (mounted) setState(() => _groups = groups);
+      final results = await Future.wait([
+        _repo.fetchUserGroups(uid),
+        _authService.fetchAppUser(uid),
+      ]);
+      if (mounted) {
+        setState(() {
+          _groups = results[0] as List<BolaoGroup>;
+          _isAppAdmin = (results[1] as dynamic)?.isAdmin == true;
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _erro = 'Erro ao carregar grupos.');
     } finally {
@@ -219,6 +228,15 @@ class _GroupsScreenState extends State<GroupsScreen> {
         backgroundColor: const Color(0xFF1A6B3C),
         foregroundColor: Colors.white,
         actions: [
+          if (_isAppAdmin)
+            IconButton(
+              icon: const Icon(Icons.admin_panel_settings_outlined),
+              tooltip: 'Admin',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AdminDashboard()),
+              ),
+            ),
           IconButton(
             icon: const Icon(Icons.account_circle_outlined),
             tooltip: 'Minha conta',
