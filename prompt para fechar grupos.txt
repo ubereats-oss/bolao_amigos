@@ -1,0 +1,618 @@
+# Feature completa: grupos abertos/fechados + admin de app vs admin de grupo + envio de e-mail automático
+
+## Contexto
+App Flutter com Firebase que já tem grupos onde usuários fazem palpites em jogos
+de futebol. Implementar:
+
+1. Grupos com flag aberto/fechado e limite de vagas, controlado pelo admin do app
+2. Separação de papéis: admin do app vs admin do grupo
+3. Quando grupo fechado: mensagem orientando o usuário + botão que envia e-mail
+   automaticamente (sem abrir app de e-mail) via Firebase Cloud Function
+
+---
+
+## 1. Modelo de dados — campos novos no documento do grupo
+
+Adicione ao modelo do grupo (ex: `BolaoGroup`):
+
+```dart
+final bool acceptingMembers;
+final int? maxMembers;
+final int memberCount;
+final DateTime? lastAccessedAt;
+```
+
+No `fromFirestore`:
+```dart
+acceptingMembers: data['accepting_members'] ?? false,
+maxMembers: data['max_members'] as int?,
+memberCount: (data['member_count'] as int?) ?? 0,
+lastAccessedAt: (data['last_accessed_at'] as Timestamp?)?.toDate(),
+```
+
+Getter útil:
+```dart
+int get vagasRestantes => maxMembers == null ? 999 : maxMembers! - memberCount;
+```
+
+Ao **criar** um grupo, grave sempre:
+```dart
+'accepting_members': false,
+'member_count': 1,
+```
+
+---
+
+## 2. Exception customizada com dados do grupo fechado
+
+```dart
+class GroupClosedException implements Exception {
+  final String groupName;
+  final String adminUid;
+  final String inviteCode;
+  const GroupClosedException({
+    required this.groupName,
+    required this.adminUid,
+    required this.inviteCode,
+  });
+}
+```
+
+---
+
+## 3. joinByCode — Firestore transaction atômica
+
+Reescreva o método usando transação. Atenção: o `data` retornado por `txn.get()`
+é `Object?` — faça o cast explícito para `Map<String, dynamic>`.
+
+```dart
+Future<BolaoGroup?> joinByCode(String code, String userId) async {
+  final normalized = code.trim().toUpperCase();
+  final inviteDoc = await _db.collection('invite_codes').doc(normalized).get();
+  if (!inviteDoc.exists) return null;
+
+  final groupId = (inviteDoc.data() ?? {})['group_id'] as String?;
+  if (groupId == null || groupId.isEmpty) return null;
+
+  final groupRef = _groups.doc(groupId);
+  bool closed = false;
+  String closedGroupName = '';
+  String closedAdminUid = '';
+  BolaoGroup? result;
+
+  await _db.runTransaction<void>((txn) async {
+    closed = false;
+    result = null;
+
+    final groupSnap = await txn.get(groupRef);
+    if (!groupSnap.exists) return;
+
+    final data = groupSnap.data()! as Map<String, dynamic>;
+
+    if (data['accepting_members'] != true) {
+      closed = true;
+      closedGroupName = data['name'] as String? ?? '';
+      closedAdminUid = data['admin_uid'] as String? ?? '';
+      return;
+    }
+
+    final maxMembers = data['max_members'] as int?;
+    final memberCount = (data['member_count'] as int?) ?? 0;
+
+    if (maxMembers != null && memberCount >= maxMembers) {
+      txn.update(groupRef, {'accepting_members': false});
+      closed = true;
+      closedGroupName = data['name'] as String? ?? '';
+      closedAdminUid = data['admin_uid'] as String? ?? '';
+      return;
+    }
+
+    final memberRef = groupRef.collection('members').doc(userId);
+    final memberSnap = await txn.get(memberRef);
+
+    if (!memberSnap.exists) {
+      txn.set(memberRef, {
+        'role': 'member',
+        'points': 0,
+        'invite_code': normalized,
+        'joined_at': FieldValue.serverTimestamp(),
+      });
+
+      final newCount = memberCount + 1;
+      final groupUpdates = <String, dynamic>{'member_count': newCount};
+      if (maxMembers != null && newCount >= maxMembers) {
+        groupUpdates['accepting_members'] = false;
+      }
+      txn.update(groupRef, groupUpdates);
+    }
+
+    result = BolaoGroup.fromFirestore(groupSnap.id, data);
+  });
+
+  if (closed) throw GroupClosedException(
+    groupName: closedGroupName,
+    adminUid: closedAdminUid,
+    inviteCode: normalized,
+  );
+  if (result == null) return null;
+
+  await _db.collection('users').doc(userId).set({
+    'group_ids': FieldValue.arrayUnion([groupId]),
+  }, SetOptions(merge: true));
+
+  return result;
+}
+```
+
+---
+
+## 4. Métodos de gerenciamento no repositório
+
+```dart
+// Abre ou fecha. Ao abrir, conta membros reais para inicializar member_count.
+Future<void> setGroupAccepting(String groupId,
+    {required bool accepting, int? maxMembers}) async {
+  if (accepting) {
+    final countSnap =
+        await _groups.doc(groupId).collection('members').count().get();
+    final currentCount = countSnap.count ?? 0;
+    await _groups.doc(groupId).update({
+      'accepting_members': true,
+      'max_members': maxMembers,
+      'member_count': currentCount,
+    });
+  } else {
+    await _groups.doc(groupId).update({'accepting_members': false});
+  }
+}
+
+// Altera o limite. Auto-fecha se memberCount >= novo limite.
+Future<void> updateGroupMaxMembers(String groupId, int maxMembers) async {
+  final doc = await _groups.doc(groupId).get();
+  final data = doc.data() as Map<String, dynamic>? ?? {};
+  final memberCount = (data['member_count'] as int?) ?? 0;
+  final updates = <String, dynamic>{'max_members': maxMembers};
+  if (memberCount >= maxMembers) updates['accepting_members'] = false;
+  await _groups.doc(groupId).update(updates);
+}
+
+// Lista todos os grupos ordenados por nome (para o painel do admin do app).
+Future<List<BolaoGroup>> fetchAllGroups() async {
+  final snap = await _groups.get();
+  final groups = snap.docs
+      .map((d) => BolaoGroup.fromFirestore(d.id, d.data() as Map<String, dynamic>))
+      .toList();
+  groups.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  return groups;
+}
+
+// Grava timestamp de último acesso (fire-and-forget ao abrir o grupo).
+Future<void> updateLastAccessed(String groupId) async {
+  await _groups.doc(groupId).update({
+    'last_accessed_at': FieldValue.serverTimestamp(),
+  });
+}
+
+// Busca e-mail de um usuário (para incluir no e-mail de solicitação).
+Future<String?> fetchUserEmail(String uid) async {
+  final doc = await _db.collection('users').doc(uid).get();
+  return doc.data()?['email'] as String?;
+}
+```
+
+Chame `updateLastAccessed` (fire-and-forget, sem await) sempre que o usuário
+abrir a tela interna de um grupo:
+```dart
+_groupRepo.updateLastAccessed(widget.group.id);
+```
+
+---
+
+## 5. Tela de entrar com código (JoinGroupSheet)
+
+Remova qualquer verificação de autorização por usuário. O controle é no grupo.
+
+Estado necessário:
+```dart
+bool _fechado = false;
+bool _enviando = false;
+bool _enviado = false;
+GroupClosedException? _closedInfo;
+String? _adminEmail;
+```
+
+No catch:
+```dart
+} on GroupClosedException catch (e) {
+  if (mounted) {
+    setState(() {
+      _loading = false;
+      _fechado = true;
+      _closedInfo = e;
+    });
+    _fetchAdminEmail(e.adminUid);
+  }
+}
+```
+
+Busca do e-mail do admin do grupo (async, depois de exibir o card):
+```dart
+Future<void> _fetchAdminEmail(String adminUid) async {
+  if (adminUid.isEmpty) return;
+  try {
+    final email = await _repo.fetchUserEmail(adminUid);
+    if (mounted) setState(() => _adminEmail = email);
+  } catch (_) {}
+}
+```
+
+Envio via Cloud Function (invisível ao usuário):
+```dart
+Future<void> _enviarEmail() async {
+  final info = _closedInfo;
+  if (info == null) return;
+  setState(() => _enviando = true);
+  try {
+    final fn = FirebaseFunctions.instanceFor(region: 'SUA_REGIAO')
+        .httpsCallable('solicitarAcesso');
+    await fn.call({
+      'groupName': info.groupName,
+      'inviteCode': info.inviteCode,
+      'adminEmail': _adminEmail,
+      'requesterEmail': FirebaseAuth.instance.currentUser?.email,
+    });
+    if (mounted) setState(() => _enviado = true);
+  } catch (_) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Erro ao enviar solicitação. Tente novamente.')),
+      );
+    }
+  } finally {
+    if (mounted) setState(() => _enviando = false);
+  }
+}
+```
+
+Card de aviso quando grupo fechado:
+```dart
+Container(
+  padding: const EdgeInsets.all(16),
+  decoration: BoxDecoration(
+    color: Colors.orange.shade50,
+    border: Border.all(color: Colors.orange.shade300),
+    borderRadius: BorderRadius.circular(8),
+  ),
+  child: Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(children: [
+        Icon(Icons.lock_outline, color: Colors.orange.shade700, size: 18),
+        const SizedBox(width: 8),
+        Text('Bolão fechado',
+            style: TextStyle(fontWeight: FontWeight.bold,
+                color: Colors.orange.shade700)),
+      ]),
+      const SizedBox(height: 8),
+      Text(
+        groupName != null
+            ? 'O bolão "$groupName" não está aceitando novos participantes.'
+            : 'Este bolão não está aceitando novos participantes.',
+        style: const TextStyle(fontSize: 13),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+        'Peça ao admin do bolão que solicite a liberação do acesso via e-mail:',
+        style: TextStyle(fontSize: 13),
+      ),
+      const SizedBox(height: 4),
+      const SelectableText('SEU_EMAIL_DE_CONTATO',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+      const SizedBox(height: 16),
+      if (enviado)
+        Row(children: [
+          Icon(Icons.check_circle, color: Colors.green.shade600, size: 18),
+          const SizedBox(width: 8),
+          Text('Solicitação enviada!',
+              style: TextStyle(color: Colors.green.shade700,
+                  fontWeight: FontWeight.bold)),
+        ])
+      else
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: (loadingEmail || enviando) ? null : onEnviarEmail,
+            icon: (loadingEmail || enviando)
+                ? const SizedBox(width: 14, height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.email_outlined, size: 18),
+            label: const Text('Solicitar acesso'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.orange.shade700,
+              side: BorderSide(color: Colors.orange.shade400),
+            ),
+          ),
+        ),
+    ],
+  ),
+)
+```
+
+O botão fica desabilitado enquanto busca o e-mail do admin (spinner). Após
+enviar, substitui o botão por "Solicitação enviada!" com ícone de check verde.
+O usuário nunca vê nenhuma tela de e-mail — tudo acontece em background.
+
+Pacotes Flutter necessários:
+```yaml
+cloud_functions: ^6.0.7   # ou versão compatível com seu firebase_core
+```
+
+---
+
+## 6. Firebase Cloud Function — envio de e-mail
+
+Crie a pasta `functions/` na raiz do projeto com:
+
+**functions/package.json:**
+```json
+{
+  "name": "app-functions",
+  "engines": { "node": "22" },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^12.0.0",
+    "firebase-functions": "^7.0.0",
+    "nodemailer": "^6.9.0"
+  }
+}
+```
+
+**functions/index.js:**
+```javascript
+const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { defineSecret } = require('firebase-functions/params');
+const nodemailer = require('nodemailer');
+
+const gmailUser = defineSecret('GMAIL_USER');
+const gmailPass = defineSecret('GMAIL_PASS');
+
+exports.solicitarAcesso = onCall(
+  { region: 'SUA_REGIAO', secrets: [gmailUser, gmailPass] },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'Usuário não autenticado.');
+    }
+
+    const { groupName, inviteCode, adminEmail, requesterEmail } = request.data;
+    if (!groupName || !inviteCode) {
+      throw new HttpsError('invalid-argument', 'Dados incompletos.');
+    }
+
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: { user: gmailUser.value(), pass: gmailPass.value() },
+    });
+
+    const adminInfo = adminEmail
+      ? `Admin do bolão: ${adminEmail}`
+      : `Código do bolão: ${inviteCode}`;
+    const requesterInfo = requesterEmail ? `Solicitante: ${requesterEmail}` : '';
+
+    await transporter.sendMail({
+      from: `"Nome do App" <${gmailUser.value()}>`,
+      to: 'SEU_EMAIL_DE_CONTATO',
+      subject: `Solicitação de acesso — ${groupName}`,
+      text: [
+        'Olá,',
+        '',
+        `Um usuário quer participar do bolão "${groupName}" (código: ${inviteCode}).`,
+        '',
+        adminInfo,
+        requesterInfo,
+        '',
+        'Por favor, abra o grupo para que ele possa entrar.',
+      ].filter(Boolean).join('\n'),
+    });
+
+    return { success: true };
+  }
+);
+```
+
+**Adicione ao firebase.json:**
+```json
+"functions": {
+  "source": "functions",
+  "runtime": "nodejs22"
+}
+```
+
+**Setup dos secrets (uma vez só):**
+```
+firebase functions:secrets:set GMAIL_USER
+# valor: o e-mail Gmail que enviará as mensagens
+
+firebase functions:secrets:set GMAIL_PASS
+# valor: App Password do Gmail (não a senha normal)
+# Gerar em: Conta Google → Segurança → Senhas de app
+```
+
+**Deploy:**
+```
+cd functions && npm install && cd ..
+firebase deploy --only functions
+```
+
+Se der erro de permissão no Cloud Build, conceda a role `Cloud Build Service
+Account` à service account `[PROJECT_NUMBER]@cloudbuild.gserviceaccount.com`
+em: console.cloud.google.com/iam-admin/iam
+
+---
+
+## 7. Tela de admin de grupos (AdminGroupsScreen)
+
+Funcionalidades:
+- Busca por nome com TextField + filtro local + contador de grupos exibidos
+- Card por grupo: nome, status (aberto/fechado), membros/limite, último acesso
+- Switch para abrir/fechar (ao abrir, dialog pede o limite de vagas)
+- Ícone de edição no limite para alterá-lo sem fechar o grupo
+- Delete individual com confirmação
+- **Multi-seleção**: long press ativa o modo; AppBar muda para mostrar contador,
+  botão "selecionar todos" e botão de delete; tapping seleciona/deseleciona
+- Ao deletar em lote, remova do estado local imediatamente (não recarregue):
+
+```dart
+final toDelete = _selected.toList();
+for (final id in toDelete) await _repo.deleteGroup(id);
+setState(() {
+  _groups?.removeWhere((g) => toDelete.contains(g.id));
+  _selecting = false;
+  _selected.clear();
+});
+```
+
+Estado necessário:
+```dart
+final Set<String> _selected = {};
+bool _selecting = false;
+```
+
+---
+
+## 8. Separação de admin de app vs admin de grupo
+
+| Papel | Onde fica | Campo |
+|---|---|---|
+| Admin de app | `users/{uid}` | `is_admin: true` |
+| Admin de grupo | `groups/{id}/members/{uid}` | `role: 'admin'` |
+
+- **Tela de lista de grupos** (antes de entrar em qualquer grupo): ícone de
+  admin visível só para `is_admin == true`. Navega **diretamente** para
+  `AdminGroupsScreen` — sem dashboard intermediário, pois por enquanto só tem
+  essa opção.
+- **Dentro de um grupo**: dashboard de admin de grupo mostra apenas opções do
+  grupo (resultados, perguntas extras, jogadores etc.) — **sem** a opção de
+  gerenciar grupos do app.
+
+```dart
+// Na tela de lista de grupos, carregue isAdmin junto com os grupos:
+final results = await Future.wait([
+  _repo.fetchUserGroups(uid),
+  _authService.fetchAppUser(uid),
+]);
+_groups = results[0] as List<Group>;
+_isAppAdmin = (results[1] as dynamic)?.isAdmin == true;
+
+// AppBar:
+if (_isAppAdmin)
+  IconButton(
+    icon: const Icon(Icons.admin_panel_settings_outlined),
+    onPressed: () => Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const AdminGroupsScreen())),
+  ),
+```
+
+---
+
+## 9. Firestore Security Rules — todas as mudanças
+
+```javascript
+// Qualquer autenticado pode LER um grupo (necessário para o fluxo de convite)
+allow get: if isAuth();
+
+// Admin do app pode LISTAR todos os grupos
+allow list: if isAdmin();
+
+// Update: admin do app pode tudo; admin do grupo renomeia; join incrementa
+// member_count; membros gravam last_accessed_at
+allow update: if isAdmin()
+  || (isGroupAdmin(groupId)
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+      && request.resource.data.name is string)
+  || validJoinGroupUpdate()
+  || validLastAccessedUpdate(groupId);
+
+// Delete: admin do grupo OU admin do app podem deletar
+// IMPORTANTE: sem isAdmin() aqui, o admin do app recebe PERMISSION_DENIED
+allow delete: if isGroupAdmin(groupId) || isAdmin();
+
+// validGroupCreate: inclua os novos campos
+function validGroupCreate() {
+  return isAuth()
+    && request.resource.data.keys().hasOnly([
+      'name', 'admin_uid', 'invite_code', 'cup_id', 'created_at',
+      'accepting_members', 'member_count'
+    ])
+    && request.resource.data.accepting_members == false
+    && request.resource.data.member_count == 1
+    // ... demais validações existentes
+}
+
+// Atualização atômica ao entrar num grupo (só incrementa +1 ou fecha)
+function validJoinGroupUpdate() {
+  let affected = request.resource.data.diff(resource.data).affectedKeys();
+  return isAuth()
+    && affected.hasOnly(['member_count', 'accepting_members'])
+    && (!affected.hasAny(['member_count'])
+        || request.resource.data.member_count == resource.data.member_count + 1)
+    && (!affected.hasAny(['accepting_members'])
+        || request.resource.data.accepting_members == false);
+}
+
+// Gravação de último acesso (só membros, só esse campo, só server timestamp)
+function validLastAccessedUpdate(groupId) {
+  let affected = request.resource.data.diff(resource.data).affectedKeys();
+  return isMember(groupId)
+    && affected.hasOnly(['last_accessed_at'])
+    && request.resource.data.last_accessed_at == request.time;
+}
+```
+
+---
+
+## 10. Scripts Node.js utilitários (pasta scripts/)
+
+Todos usam `firebase-admin` com chave de serviço (`service-account.json`,
+excluída do .gitignore). Rode com `node scripts/<nome>.js`.
+
+**find_admins.js** — lista usuários com `is_admin == true`:
+```javascript
+const admin = require('firebase-admin');
+admin.initializeApp({ credential: admin.credential.cert(require('./service-account.json')) });
+admin.firestore().collection('users').where('is_admin', '==', true).get()
+  .then(snap => {
+    snap.forEach(d => {
+      const data = d.data();
+      console.log(`uid: ${d.id} | nome: ${data.name} | email: ${data.email}`);
+    });
+    process.exit(0);
+  });
+```
+
+**fix_member_counts.js** — migração: conta membros reais e grava `member_count`:
+```javascript
+// Para cada grupo, conta docs na subcoleção members e atualiza member_count
+```
+
+**backfill_last_accessed.js** — migração: busca o `saved_at` mais recente entre
+todas as previsões de todos os membros e grava `last_accessed_at` no grupo:
+```javascript
+// Para cada grupo → cada membro → predictions/extra_predictions/knockout_predictions
+// → pega o saved_at mais recente → grava em last_accessed_at do grupo
+```
+
+---
+
+## 11. Ordem de execução sugerida
+
+1. Atualizar modelo, repositório e `validGroupCreate` nas rules
+2. Atualizar Firestore Rules e fazer deploy
+3. Implementar JoinGroupSheet (nova mensagem + botão de e-mail)
+4. Criar Cloud Function e configurar secrets
+5. Fazer deploy da function
+6. Criar AdminGroupsScreen com busca, multi-seleção, delete, toggle, last_accessed
+7. Separar navegação admin de app vs admin de grupo
+8. Chamar `updateLastAccessed` ao abrir grupo
+9. Rodar scripts de migração para grupos existentes
+10. Testar: entrar em grupo fechado → verificar card + e-mail recebido

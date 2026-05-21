@@ -6,7 +6,16 @@ import '../models/bolao_group.dart';
 import '../models/prediction.dart';
 import '../models/extra_prediction.dart';
 
-class GroupClosedException implements Exception {}
+class GroupClosedException implements Exception {
+  final String groupName;
+  final String adminUid;
+  final String inviteCode;
+  const GroupClosedException({
+    required this.groupName,
+    required this.adminUid,
+    required this.inviteCode,
+  });
+}
 
 class GroupRepository {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -81,6 +90,8 @@ class GroupRepository {
 
     final groupRef = _groups.doc(groupId);
     bool closed = false;
+    String closedGroupName = '';
+    String closedAdminUid = '';
     BolaoGroup? result;
 
     await _db.runTransaction<void>((txn) async {
@@ -94,6 +105,8 @@ class GroupRepository {
 
       if (data['accepting_members'] != true) {
         closed = true;
+        closedGroupName = data['name'] as String? ?? '';
+        closedAdminUid = data['admin_uid'] as String? ?? '';
         return;
       }
 
@@ -103,6 +116,8 @@ class GroupRepository {
       if (maxMembers != null && memberCount >= maxMembers) {
         txn.update(groupRef, {'accepting_members': false});
         closed = true;
+        closedGroupName = data['name'] as String? ?? '';
+        closedAdminUid = data['admin_uid'] as String? ?? '';
         return;
       }
 
@@ -128,7 +143,11 @@ class GroupRepository {
       result = BolaoGroup.fromFirestore(groupSnap.id, data);
     });
 
-    if (closed) throw GroupClosedException();
+    if (closed) throw GroupClosedException(
+      groupName: closedGroupName,
+      adminUid: closedAdminUid,
+      inviteCode: normalized,
+    );
     if (result == null) return null;
 
     await _db.collection('users').doc(userId).set({
@@ -297,6 +316,12 @@ class GroupRepository {
       ...p.toFirestore(),
       'saved_at': FieldValue.serverTimestamp(),
     });
+  }
+
+  // ── Buscar e-mail de um usuário ─────────────────────────────────────────
+  Future<String?> fetchUserEmail(String uid) async {
+    final doc = await _db.collection('users').doc(uid).get();
+    return doc.data()?['email'] as String?;
   }
 
   // ── Registrar último acesso ao grupo ────────────────────────────────────
