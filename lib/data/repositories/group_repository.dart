@@ -174,14 +174,9 @@ class GroupRepository {
     int? maxMembers,
   }) async {
     if (accepting) {
-      // Conta membros atuais para inicializar member_count corretamente
-      final countSnap =
-          await _groups.doc(groupId).collection('members').count().get();
-      final currentCount = countSnap.count ?? 0;
       await _groups.doc(groupId).update({
         'accepting_members': true,
         'max_members': maxMembers,
-        'member_count': currentCount,
       });
     } else {
       await _groups.doc(groupId).update({'accepting_members': false});
