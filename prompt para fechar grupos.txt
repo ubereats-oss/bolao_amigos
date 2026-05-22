@@ -1,8 +1,7 @@
 # Feature completa: grupos abertos/fechados + admin de app vs admin de grupo + envio de e-mail automático
 
 ## Contexto
-App Flutter com Firebase que já tem grupos onde usuários fazem palpites em jogos
-de futebol. Implementar:
+App Flutter com Firebase. Implementar:
 
 1. Grupos com flag aberto/fechado e limite de vagas, controlado pelo admin do app
 2. Separação de papéis: admin do app vs admin do grupo
@@ -13,7 +12,7 @@ de futebol. Implementar:
 
 ## 1. Modelo de dados — campos novos no documento do grupo
 
-Adicione ao modelo do grupo (ex: `BolaoGroup`):
+Adicione ao modelo do grupo:
 
 ```dart
 final bool acceptingMembers;
@@ -65,6 +64,7 @@ class GroupClosedException implements Exception {
 Reescreva o método usando transação. Atenção: o `data` retornado por `txn.get()`
 é `Object?` — faça o cast explícito para `Map<String, dynamic>`.
 
+Exemplo:
 ```dart
 Future<BolaoGroup?> joinByCode(String code, String userId) async {
   final normalized = code.trim().toUpperCase();
@@ -177,6 +177,7 @@ Future<void> updateGroupMaxMembers(String groupId, int maxMembers) async {
 }
 
 // Lista todos os grupos ordenados por nome (para o painel do admin do app).
+Exemplo:
 Future<List<BolaoGroup>> fetchAllGroups() async {
   final snap = await _groups.get();
   final groups = snap.docs
