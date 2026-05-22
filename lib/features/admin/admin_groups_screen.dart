@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../data/models/bolao_group.dart';
 import '../../data/repositories/group_repository.dart';
+import 'admin_users_screen.dart';
 
 class AdminGroupsScreen extends StatefulWidget {
   const AdminGroupsScreen({super.key});
@@ -221,6 +222,15 @@ class _AdminGroupsScreenState extends State<AdminGroupsScreen> {
               backgroundColor: const Color(0xFF1A6B3C),
               foregroundColor: Colors.white,
               actions: [
+                IconButton(
+                  icon: const Icon(Icons.people_outline),
+                  tooltip: 'Usuários',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const AdminUsersScreen()),
+                  ),
+                ),
                 IconButton(
                   icon: const Icon(Icons.checklist),
                   tooltip: 'Selecionar',

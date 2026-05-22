@@ -18,6 +18,7 @@ class KnockoutBracketScreen extends StatefulWidget {
   final Map<String, List<int>?> groupPredictions;
   final Map<String, Match> knockoutMatchesById;
   final Map<String, Team> teams;
+  final bool isActive;
   final void Function(String phase)? onPhaseChanged;
 
   const KnockoutBracketScreen({
@@ -28,6 +29,7 @@ class KnockoutBracketScreen extends StatefulWidget {
     required this.groupPredictions,
     required this.knockoutMatchesById,
     required this.teams,
+    this.isActive = true,
     this.onPhaseChanged,
   });
 
@@ -234,7 +236,15 @@ class _KnockoutBracketScreenState extends State<KnockoutBracketScreen>
     );
   }
 
+  void _showInactiveSnack() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Sua conta está inativa. Você não pode salvar palpites.'),
+      backgroundColor: Colors.red,
+    ));
+  }
+
   Future<void> _salvar(ResolvedMatch rm) async {
+    if (!widget.isActive) { _showInactiveSnack(); return; }
     final uid = FirebaseAuth.instance.currentUser!.uid;
     setState(() => _saving[rm.def.id] = true);
     try {
@@ -266,6 +276,7 @@ class _KnockoutBracketScreenState extends State<KnockoutBracketScreen>
   }
 
   Future<void> _salvarTodos(List<ResolvedMatch> matches) async {
+    if (!widget.isActive) { _showInactiveSnack(); return; }
     final uid = FirebaseAuth.instance.currentUser!.uid;
     final tabAtSave = _tabController.index;
     final salvando = matches.where((r) {

@@ -6,6 +6,7 @@ import '../../data/models/cup.dart';
 import '../../data/models/prediction.dart';
 import '../../data/repositories/match_repository.dart';
 import '../../data/repositories/group_repository.dart';
+import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
 import '../../core/constants/bracket_data.dart';
 import 'knockout_bracket_screen.dart';
@@ -24,6 +25,7 @@ class _MatchesScreenState extends State<MatchesScreen>
     with SingleTickerProviderStateMixin {
   final _matchRepo = MatchRepository();
   final _firestoreService = FirestoreService();
+  final _authService = AuthService();
   late final GroupRepository _groupRepo;
 
   late TabController _tabController;
@@ -32,6 +34,7 @@ class _MatchesScreenState extends State<MatchesScreen>
   Map<String, Match> _knockoutMatchesById = {};
   Map<String, Team> _teams = {};
   Cup? _cup;
+  bool _isActive = true;
 
   // null = sem palpite salvo; List<int> = palpite salvo pelo usuário
   final Map<String, List<int>?> _palpites = {};
@@ -74,12 +77,14 @@ class _MatchesScreenState extends State<MatchesScreen>
         _matchRepo.fetchKnockoutMatches(cup.id),
         _matchRepo.fetchTeams(cup.id),
         _groupRepo.fetchAllPredictions(widget.groupId, uid),
+        _authService.fetchAppUser(uid),
       ]);
 
       final groupMatches = results[0] as List<Match>;
       final knockoutMatches = results[1] as List<Match>;
       final teams = results[2] as Map<String, Team>;
       final predictions = results[3] as Map<String, Prediction>;
+      final appUser = results[4] as dynamic;
 
       // Inicializa todos como null (sem palpite)
       final Map<String, List<int>?> palpites = {
@@ -97,6 +102,7 @@ class _MatchesScreenState extends State<MatchesScreen>
         };
         _teams = teams;
         _palpites.addAll(palpites);
+        _isActive = appUser?.isActive ?? true;
         _loading = false;
       });
     } catch (e) {
@@ -128,7 +134,15 @@ class _MatchesScreenState extends State<MatchesScreen>
     });
   }
 
+  void _showInactiveSnack() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Sua conta está inativa. Você não pode salvar palpites.'),
+      backgroundColor: Colors.red,
+    ));
+  }
+
   Future<void> _salvarUm(Match match) async {
+    if (!_isActive) { _showInactiveSnack(); return; }
     final uid = FirebaseAuth.instance.currentUser!.uid;
     setState(() => _saving[match.id] = true);
     try {
@@ -165,6 +179,7 @@ class _MatchesScreenState extends State<MatchesScreen>
   }
 
   Future<void> _salvarTodos() async {
+    if (!_isActive) { _showInactiveSnack(); return; }
     final uid = FirebaseAuth.instance.currentUser!.uid;
     setState(() => _savingAll = true);
     try {
@@ -317,31 +332,56 @@ class _MatchesScreenState extends State<MatchesScreen>
           ? const Center(child: CircularProgressIndicator())
           : _erro != null
               ? Center(child: Text(_erro!))
-              : TabBarView(
-                  controller: _tabController,
+              : Column(
                   children: [
-                    MatchListTab(
-                      matches: _groupMatches,
-                      teams: _teams,
-                      cup: _cup!,
-                      palpites: _palpites,
-                      saving: _saving,
-                      savingAll: _savingAll,
-                      onIncrement: _incrementar,
-                      onDecrement: _decrementar,
-                      onSaveOne: _salvarUm,
-                      onSaveAll: _salvarTodos,
-                    ),
-                    KnockoutBracketScreen(
-                      key: ValueKey(_koKey),
-                      groupId: widget.groupId,
-                      cup: _cup!,
-                      groupMatches: _groupMatches,
-                      groupPredictions: _palpites,
-                      knockoutMatchesById: _knockoutMatchesById,
-                      teams: _teams,
-                      onPhaseChanged: (phase) =>
-                          setState(() => _currentKoPhase = phase),
+                    if (!_isActive)
+                      Container(
+                        width: double.infinity,
+                        color: Colors.red.shade50,
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 10, horizontal: 16),
+                        child: Row(
+                          children: [
+                            Icon(Icons.person_off_outlined,
+                                color: Colors.red.shade700, size: 18),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Conta inativa — visualização somente.',
+                              style: TextStyle(color: Colors.red.shade700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Expanded(
+                      child: TabBarView(
+                        controller: _tabController,
+                        children: [
+                          MatchListTab(
+                            matches: _groupMatches,
+                            teams: _teams,
+                            cup: _cup!,
+                            palpites: _palpites,
+                            saving: _saving,
+                            savingAll: _savingAll,
+                            onIncrement: _incrementar,
+                            onDecrement: _decrementar,
+                            onSaveOne: _salvarUm,
+                            onSaveAll: _salvarTodos,
+                          ),
+                          KnockoutBracketScreen(
+                            key: ValueKey(_koKey),
+                            groupId: widget.groupId,
+                            cup: _cup!,
+                            groupMatches: _groupMatches,
+                            groupPredictions: _palpites,
+                            knockoutMatchesById: _knockoutMatchesById,
+                            teams: _teams,
+                            isActive: _isActive,
+                            onPhaseChanged: (phase) =>
+                                setState(() => _currentKoPhase = phase),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),

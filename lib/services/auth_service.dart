@@ -173,6 +173,10 @@ class AuthService {
     return AppUser.fromFirestore(uid, doc.data()!);
   }
 
+  Future<void> setUserActive(String uid, bool active) async {
+    await _db.collection('users').doc(uid).update({'is_active': active});
+  }
+
   // Salva usuário novo no Firestore
   Future<void> _saveUserToFirestore({
     required String uid,

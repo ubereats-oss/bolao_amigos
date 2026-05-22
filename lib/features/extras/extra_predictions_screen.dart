@@ -8,6 +8,7 @@ import '../../data/repositories/extra_prediction_repository.dart';
 import '../../data/repositories/group_repository.dart';
 import '../../data/repositories/match_repository.dart';
 import '../../data/repositories/knockout_prediction_repository.dart';
+import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
 import '../matches/bracket_engine.dart';
 import 'widgets/question_card.dart';
@@ -27,6 +28,7 @@ class _ExtraPredictionsScreenState extends State<ExtraPredictionsScreen> {
   final _matchRepo = MatchRepository();
   final _koRepo = KnockoutPredictionRepository();
   final _firestoreService = FirestoreService();
+  final _authService = AuthService();
   late final GroupRepository _groupRepo;
 
   List<ExtraQuestion> _questions = [];
@@ -34,6 +36,7 @@ class _ExtraPredictionsScreenState extends State<ExtraPredictionsScreen> {
   List<Team> _teams = [];
   List<Player> _players = [];
   bool _locked = false;
+  bool _isActive = true;
   bool _loading = true;
   String? _erro;
   String? _cupId;
@@ -70,11 +73,13 @@ class _ExtraPredictionsScreenState extends State<ExtraPredictionsScreen> {
         _matchRepo.fetchGroupMatches(cup.id),
         _groupRepo.fetchAllPredictions(widget.groupId, uid),
         _koRepo.fetchAll(widget.groupId, uid),
+        _authService.fetchAppUser(uid),
       ]);
 
       final groupMatches = results[4] as dynamic;
       final rawGroupPreds = results[5] as dynamic;
       final koPreds = results[6] as dynamic;
+      final appUser = results[7] as dynamic;
 
       // Converte Prediction → List<int>?
       final groupPredictions = <String, List<int>?>{};
@@ -93,6 +98,7 @@ class _ExtraPredictionsScreenState extends State<ExtraPredictionsScreen> {
           groupPredictions: groupPredictions,
           koPreds: koPreds as dynamic,
         );
+        _isActive = appUser?.isActive ?? true;
         _loading = false;
       });
     } catch (e) {
@@ -186,6 +192,14 @@ class _ExtraPredictionsScreenState extends State<ExtraPredictionsScreen> {
   }
 
   Future<void> _salvar(String questionId, String answer) async {
+    if (!_isActive) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content:
+            Text('Sua conta está inativa. Você não pode salvar palpites.'),
+        backgroundColor: Colors.red,
+      ));
+      return;
+    }
     if (_locked || _cupId == null) return;
     final uid = FirebaseAuth.instance.currentUser!.uid;
     final prediction = ExtraPrediction(
@@ -244,6 +258,24 @@ class _ExtraPredictionsScreenState extends State<ExtraPredictionsScreen> {
     }
     return Column(
       children: [
+        if (!_isActive)
+          Container(
+            width: double.infinity,
+            color: Colors.red.shade50,
+            padding:
+                const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+            child: Row(
+              children: [
+                Icon(Icons.person_off_outlined,
+                    color: Colors.red.shade700, size: 18),
+                const SizedBox(width: 8),
+                Text(
+                  'Conta inativa — visualização somente.',
+                  style: TextStyle(color: Colors.red.shade700),
+                ),
+              ],
+            ),
+          ),
         if (_locked)
           Container(
             width: double.infinity,
