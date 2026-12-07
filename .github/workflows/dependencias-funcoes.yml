@@ -1,0 +1,109 @@
+name: Dependencias das funcoes
+on:
+  push:
+    branches: [security/dependencias-20261207]
+    paths:
+      - functions/package.json
+      - functions/package-lock.json
+      - .github/workflows/dependencias-funcoes.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - functions/package.json
+      - functions/package-lock.json
+      - .github/workflows/dependencias-funcoes.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: functions-osv-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencias-funcoes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Conferir as dependencias resolvidas
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          curl -fsSL --proto '=https' --retry 2 --max-time 90 \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$temp/osv"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $temp/osv" | sha256sum -c
+          chmod 0700 "$temp/osv"
+          version="$("$temp/osv" --version)"
+          [[ "${version%%$'\n'*}" == 'osv-scanner version: 2.7.1' ]]
+          lock="$PWD/functions/package-lock.json"
+          [[ -f "$lock" && ! -L "$lock" ]]
+          : > "$temp/empty.toml"
+          status=0
+          "$temp/osv" scan source --verbosity=warn --offline --download-offline-databases \
+            --config "$temp/empty.toml" --all-packages --format=json --lockfile "$lock" \
+            > "$temp/report.json" 2> "$temp/diagnostics" || status=$?
+          python3 - "$lock" "$temp/report.json" "$temp/diagnostics" "$status" <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import sys
+
+          lock, report, diagnostics, status = map(str, sys.argv[1:])
+          if status not in {"0", "1"} or Path(diagnostics).read_bytes().strip():
+              raise SystemExit("::error::OSV analysis failed or produced unresolved diagnostics.")
+          lock_body = Path(lock).read_bytes()
+          parsed = json.loads(lock_body)
+          if parsed["lockfileVersion"] not in {2, 3} or not isinstance(parsed["packages"], dict):
+              raise SystemExit("::error::The npm lockfile does not enumerate the resolved packages.")
+          expected = set()
+          for path, package in parsed["packages"].items():
+              if not path:
+                  continue
+              if "node_modules/" not in path or package.get("link") or not package.get("version"):
+                  raise SystemExit("::error::Source coverage requires an explicit package review.")
+              expected.add((package.get("name") or path.rsplit("node_modules/", 1)[1], package["version"]))
+          entries = json.loads(Path(report).read_bytes())["results"]
+          if len(entries) != 1 or Path(entries[0]["source"]["path"]).resolve() != Path(lock).resolve():
+              raise SystemExit("::error::OSV did not identify the intended npm lockfile.")
+          found, advisories = set(), set()
+          for item in entries[0]["packages"]:
+              pack = item["package"]
+              if pack["ecosystem"] != "npm":
+                  raise SystemExit("::error::Unexpected package ecosystem.")
+              found.add((pack["name"], pack["version"]))
+              for alert in item.get("vulnerabilities") or []:
+                  identity = alert["id"]
+                  if not re.fullmatch(r"[A-Za-z0-9._-]{1,90}", identity):
+                      raise SystemExit("::error::Unexpected advisory identity.")
+                  advisories.add(identity)
+          if not expected or found != expected or bool(advisories) != (status == "1"):
+              raise SystemExit("::error::OSV result and full npm lockfile coverage could not be confirmed.")
+          document = {
+              "scanner": "osv", "version": "2.7.1", "schema": 1,
+              "sha": os.environ["GITHUB_SHA"], "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "lock_sha256": sha256(lock_body).hexdigest(),
+              "package_pairs": len(found), "package_pairs_sha256": sha256(json.dumps(sorted(found),separators=(",",":")).encode()).hexdigest(),
+              "outcome": "findings" if advisories else "clean", "findings": sorted(advisories),
+          }
+          with (Path(os.environ["RUNNER_TEMP"]) / "functions-osv.json").open("x", encoding="utf-8") as stream:
+              json.dump(document, stream)
+          print(f"OSV 2.7.1 | {len(found)} package/version pairs | {len(advisories)} distinct advisories")
+          if advisories:
+              raise SystemExit("::error::OSV reported dependency advisories.")
+          PY
+      - name: Armazenar resultado sanitizado
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: functions-osv-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/functions-osv.json
+          if-no-files-found: error
+          retention-days: 14
+
